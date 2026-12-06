@@ -1,0 +1,232 @@
+{% macro header_cell(item) -%}
+<td class="hdr {{ 'col-hdr' if item.axis == 'cols' else 'row-hdr' }}"
+    rowspan="{{ item.rowspan }}" colspan="{{ item.colspan }}"
+    data-header="{{ item.id }}" data-axis="{{ item.axis }}"
+    title="{{ item.band }}">
+  <span class="hdr-label">{{ item.label }}</span>
+  <span class="hdr-actions">
+    <button type="button" data-move="{{ item.id }}" data-axis="{{ item.axis }}" data-dir="-1" aria-label="上移/左移 {{ item.label }}">◀</button>
+    <button type="button" data-move="{{ item.id }}" data-axis="{{ item.axis }}" data-dir="1" aria-label="下移/右移 {{ item.label }}">▶</button>
+  </span>
+</td>
+{%- endmacro %}
+
+{% macro data_cell(item) -%}
+<td class="data {{ 'broken' if item.status == 'broken' }} {{ 'manual' if item.manual }}"
+    rowspan="{{ item.rowspan }}" colspan="{{ item.colspan }}"
+    data-cell="{{ item.id }}" data-status="{{ item.status }}">
+  <span class="value">{{ item.label }}</span>
+  <span class="read-mini">🔊 {{ item.read }}</span>
+  {% if item.status == 'broken' %}
+    <span class="badge badge-broken">表头已删除，待修</span>
+  {% elif item.manual %}
+    <span class="badge badge-manual">手选表头</span>
+  {% endif %}
+</td>
+{%- endmacro %}
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>{{ data.state.title }} · 表格校对</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body class="teacher">
+<header class="topbar">
+  <h1>表格校对 · 老师端</h1>
+  <nav>
+    <a href="{{ url_for('student') }}" target="_blank" rel="noopener">学生阅读页 ↗</a>
+    <a href="{{ url_for('api_state') }}">状态 JSON</a>
+  </nav>
+</header>
+
+{% if data.broken %}
+<div class="banner banner-warn" role="status">
+  <strong>发布已暂停：</strong>{{ data.broken|length }} 个数据格的手选表头被删除。修好之前不能发布，其余格可照常校对。
+</div>
+{% endif %}
+
+<main>
+  <section class="panel">
+    <h2>讲义信息</h2>
+    <form id="title-form" class="inline">
+      <label>标题 <input name="title" value="{{ data.state.title }}"></label>
+      <button type="submit">保存标题</button>
+    </form>
+    <div class="summary">
+      {{ data.summary.rows }} 行 × {{ data.summary.cols }} 列 ·
+      {{ data.summary.cells }} 个数据格 ·
+      <span class="{{ 'danger' if data.summary.broken }}">{{ data.summary.broken }} 个待修</span>
+      {% if data.published_at %}· 上次发布 {{ data.published_at }}{% endif %}
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>表格预览</h2>
+    <p class="hint">每格下方的小字就是阅读时读屏将报出的文案：先列头（外→内），再行头（外→内），最后格值。</p>
+    <div class="table-wrap">
+      <table class="sheet">
+        <tbody>
+        {% for row in data.table.rows %}
+          <tr>
+          {% for item in row %}
+            {% if item.kind == 'col-header' or item.kind == 'row-header' %}
+              {{ header_cell(item) }}
+            {% elif item.kind == 'data' %}
+              {{ data_cell(item) }}
+            {% else %}
+              <td class="gap" aria-hidden="true"></td>
+            {% endif %}
+          {% endfor %}
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if data.table.collisions %}
+    <p class="danger">版式警告：{{ data.table.collisions|join('；') }}</p>
+    {% endif %}
+  </section>
+
+  <section class="panel grid-two">
+    <div>
+      <h2>表头层级</h2>
+      {% for axis in ['cols', 'rows'] %}
+        <div class="axis-block">
+          <h3>{{ axis_names[axis] }} <small>（{{ '列上方，外→内' if axis == 'cols' else '行左侧，外→内' }}）</small></h3>
+          {% for band in data.state[axis + '_bands'] %}
+            <div class="band">
+              <div class="band-head">
+                <strong>{{ band.name or '（未命名层级）' }}</strong>
+                <span class="muted">长度 {{ band.length }}</span>
+              </div>
+              <ul class="header-list">
+                {% for header in band.headers|sort(attribute='start') %}
+                  <li class="header-row" data-header-row="{{ header.id }}">
+                    <form class="header-edit" data-header="{{ header.id }}" data-axis="{{ axis }}">
+                      <input name="label" value="{{ header.label }}" aria-label="名称" size="8">
+                      <input name="start" type="number" min="0" value="{{ header.start }}" aria-label="起始" size="3">
+                      <input name="span" type="number" min="1" max="99" value="{{ header.span }}" aria-label="跨度" size="3">
+                      <button type="submit">保存</button>
+                      <button type="button" class="danger" data-delete-header="{{ header.id }}" data-axis="{{ axis }}">删除</button>
+                      <span class="muted">id {{ header.id }}</span>
+                      {% if pins.get(header.id) %}
+                        <span class="pin" title="这些格手选了该表头">手选 ×{{ pins[header.id]|length }}</span>
+                      {% endif %}
+                    </form>
+                  </li>
+                {% endfor %}
+              </ul>
+              <form class="add-header" data-axis="{{ axis }}" data-band="{{ band.id }}">
+                <input name="label" placeholder="新表头名称" aria-label="新表头名称" required>
+                <input name="start" type="number" min="0" placeholder="起始" aria-label="起始" size="3">
+                <input name="span" type="number" min="1" max="99" value="1" aria-label="跨度" size="3">
+                <button type="submit">添加</button>
+              </form>
+            </div>
+          {% endfor %}
+          <form class="add-band" data-axis="{{ axis }}">
+            <input name="name" placeholder="新层级名称（如“年级”）" aria-label="新层级名称">
+            <button type="submit">新增层级</button>
+          </form>
+        </div>
+      {% endfor %}
+    </div>
+
+    <div>
+      <h2>数据格</h2>
+      <div class="cell-list">
+        {% for cell in data.state.cells %}
+          {% set preview = data.preview[cell.id] %}
+          <article class="cell-card {{ 'broken' if preview.status == 'broken' }}" id="card-{{ cell.id }}">
+            <header>
+              <strong>{{ cell.text or '（空格）' }}</strong>
+              <span class="muted">行 {{ cell.row }} 列 {{ cell.col }} · {{ cell.rowspan }}×{{ cell.colspan }}</span>
+            </header>
+            <div class="read-line">🔊 {{ preview.read }}</div>
+            {% if preview.status == 'broken' %}
+              <div class="danger">手选的表头已删除：{{ preview.missing|map('deleted_label')|join('、') }}
+                <form class="manual-form" data-cell="{{ cell.id }}" style="margin-top:6px">
+                  <button type="submit">恢复默认读法</button>
+                </form>
+              </div>
+            {% endif %}
+            <form class="cell-edit" data-cell="{{ cell.id }}">
+              <label>行 <input name="row" type="number" min="0" value="{{ cell.row }}" size="3"></label>
+              <label>列 <input name="col" type="number" min="0" value="{{ cell.col }}" size="3"></label>
+              <label>行跨 <input name="rowspan" type="number" min="1" value="{{ cell.rowspan }}" size="3"></label>
+              <label>列跨 <input name="colspan" type="number" min="1" value="{{ cell.colspan }}" size="3"></label>
+              <label>格值 <input name="text" value="{{ cell.text }}"></label>
+              <button type="submit">保存</button>
+              <button type="button" class="danger" data-delete-cell="{{ cell.id }}">删除</button>
+            </form>
+            <details class="manual">
+              <summary>手选表头（当前{{ '手选' if cell.manual else '默认' }}）</summary>
+              <form class="manual-form" data-cell="{{ cell.id }}">
+                {% for axis in ['cols', 'rows'] %}
+                  <fieldset>
+                    <legend>{{ axis_names[axis] }}</legend>
+                    {% for band in data.state[axis + '_bands'] %}
+                      <div class="manual-band"><span class="muted">{{ band.name or '层级' }}</span>
+                        {% for header in band.headers|sort(attribute='start') %}
+                          <label class="chk">
+                            <input type="checkbox" name="headers" value="{{ header.id }}"
+                              {{ 'checked' if header.id in cell.manual }}>
+                            {{ header.label }}
+                          </label>
+                        {% endfor %}
+                      </div>
+                    {% endfor %}
+                  </fieldset>
+                {% endfor %}
+                <button type="submit">按勾选替换默认</button>
+                <button type="button" data-clear-manual="{{ cell.id }}">恢复默认</button>
+              </form>
+            </details>
+          </article>
+        {% endfor %}
+      </div>
+      <form class="add-cell">
+        <h3>新增数据格</h3>
+        <label>行 <input name="row" type="number" min="0" value="0" size="3"></label>
+        <label>列 <input name="col" type="number" min="0" value="0" size="3"></label>
+        <label>行跨 <input name="rowspan" type="number" min="1" value="1" size="3"></label>
+        <label>列跨 <input name="colspan" type="number" min="1" value="1" size="3"></label>
+        <label>格值 <input name="text" required></label>
+        <button type="submit">添加</button>
+      </form>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>校对与发布</h2>
+    {% if data.errors %}
+      <ul class="errors" role="alert">
+        {% for error in data.errors %}<li>{{ error }}</li>{% endfor %}
+      </ul>
+    {% else %}
+      <p class="ok">校验通过，可以发布。</p>
+    {% endif %}
+    <button id="publish" class="primary" {{ 'disabled' if not data.can_publish }}>发布给学生</button>
+    <span id="publish-note" class="muted">
+      {% if data.published_at %}学生当前看到的是 {{ data.published_at }} 发布的那一版（{{ data.published_cells }} 格）。{% else %}还没有发布过。{% endif %}
+    </span>
+  </section>
+
+  <section class="panel">
+    <h2>导入 Excel</h2>
+    <form id="import-form" enctype="multipart/form-data">
+      <label>文件 <input type="file" name="file" accept=".xlsx" required></label>
+      <label>列表头行数 <input type="number" name="header_rows" min="0" value="2" size="3"></label>
+      <label>行表头列数 <input type="number" name="header_cols" min="0" value="2" size="3"></label>
+      <button type="submit">导入并替换草稿</button>
+    </form>
+    <p class="hint">导入只改草稿，不发布；合并单元格会变成跨行/跨列的表头或数据格。</p>
+  </section>
+</main>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="{{ url_for('static', filename='editor.js') }}"></script>
+</body>
+</html>

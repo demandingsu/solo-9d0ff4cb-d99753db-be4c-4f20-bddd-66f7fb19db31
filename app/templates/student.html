@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>{{ data.title if data else '学生阅读页' }}</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body class="student">
+<header class="topbar">
+  <h1>{{ data.title if data else '学生阅读页' }}</h1>
+  <nav>
+    <a href="{{ url_for('teacher') }}">老师端</a>
+  </nav>
+</header>
+
+{% if not data %}
+  <main class="empty">
+    <p>老师还没有发布表格，请稍后再来。</p>
+  </main>
+{% else %}
+  <main>
+    <p class="hint">
+      用 <kbd>Tab</kbd> / <kbd>Shift+Tab</kbd> 逐格浏览；也可以用 <kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd> 在数据格间移动。
+      读屏软件会念出每格的完整表头与格值。发布时间 {{ data.published_at }}。
+    </p>
+    <div class="table-wrap">
+      <table class="sheet reader" aria-label="{{ data.title }}">
+        <tbody>
+        {% for row in data.layout.rows %}
+          <tr>
+          {% for item in row %}
+            {% if item.kind == 'col-header' or item.kind == 'row-header' %}
+              <th scope="{{ 'col' if item.axis == 'cols' else 'row' }}"
+                  rowspan="{{ item.rowspan }}" colspan="{{ item.colspan }}"
+                  data-header="{{ item.id }}"
+                  aria-label="{{ item.label }}">{{ item.label }}</th>
+            {% elif item.kind == 'data' %}
+              <td rowspan="{{ item.rowspan }}" colspan="{{ item.colspan }}"
+                  tabindex="0"
+                  data-cell="{{ item.id }}"
+                  data-read="{{ item.read }}"
+                  aria-label="{{ item.read }}">
+                <span class="sr-label" aria-hidden="true">{{ item.read }}</span>
+                <span class="value" aria-hidden="true">{{ item.label }}</span>
+              </td>
+            {% else %}
+              <td class="gap" aria-hidden="true"></td>
+            {% endif %}
+          {% endfor %}
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </main>
+{% endif %}
+<script src="{{ url_for('static', filename='reader.js') }}"></script>
+</body>
+</html>

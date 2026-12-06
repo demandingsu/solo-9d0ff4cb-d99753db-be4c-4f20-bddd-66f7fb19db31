@@ -1,0 +1,15 @@
+services:
+  web:
+    build: .
+    image: lecture-table-check:local
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE: /srv/data/app.db
+      SECRET_KEY: ${SECRET_KEY:-local-dev-secret}
+    volumes:
+      - app-data:/srv/data
+    restart: unless-stopped
+
+volumes:
+  app-data:
