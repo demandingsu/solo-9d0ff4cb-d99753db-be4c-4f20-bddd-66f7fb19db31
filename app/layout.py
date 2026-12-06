@@ -86,11 +86,16 @@ def build_table(document: dict) -> dict:
             })
     for cell in cells:
         r, c, rs, cs = _rect(cell)
+        total = bool(cell.get("total"))
         items.append({
             "kind": "data",
             "axis": None,
             "id": cell.get("id"),
-            "label": cell.get("text", ""),
+            "label": (cell.get("value") or "（无法计算）") if total
+            else cell.get("text", ""),
+            "name": cell.get("text", ""),
+            "value": cell.get("value", ""),
+            "total": total,
             "read": cell.get("read", ""),
             "status": cell.get("status", "ok"),
             "manual": bool(cell.get("manual")),

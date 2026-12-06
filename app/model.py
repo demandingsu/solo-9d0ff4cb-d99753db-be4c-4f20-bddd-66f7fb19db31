@@ -32,10 +32,13 @@ publishing is paused until the teacher clears or replaces that selection.
 from __future__ import annotations
 
 import copy
+import re
 import uuid
+from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable
 
 STATE_VERSION = 1
+DECIMAL_TEXT = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
 AXES = ("rows", "cols")
 AXIS_NAME = {"rows": "行表头", "cols": "列表头"}
 BAND_KEY = {"rows": "row_bands", "cols": "col_bands"}
@@ -75,6 +78,7 @@ def new_state(title: str = "") -> dict:
         "col_bands": [],
         "cells": [],
         "deleted_headers": [],
+        "deleted_cells": [],
         "published": None,
     }
 
@@ -220,17 +224,209 @@ def _compose(labels: list[str], value: str) -> str:
     return "，".join(parts)
 
 
-def preview_cell(state: dict, cell: dict) -> dict:
+# ---------------------------------------------------------------------------
+# totals
+#
+# A data cell can be a total: it stores a list of referenced cell ids (either
+# plain detail cells or other totals).  The total's value is the sum of the
+# decimal detail values reached through its references.  A detail reached
+# through several paths is counted once (references are deduplicated by cell
+# id, not by path).  Missing references, non-decimal details and reference
+# cycles make a total (and every total that depends on it) uncomputable; other
+# totals keep computing normally.
+
+def is_total(cell: dict) -> bool:
+    return bool(cell.get("total"))
+
+
+def parse_decimal(value: Any) -> Decimal | None:
+    """Parse a strictly decimal cell value; integers and ``-/.5`` are fine."""
+    text = as_text(value)
+    if not text or not DECIMAL_TEXT.match(text):
+        return None
+    try:
+        return Decimal(text)
+    except InvalidOperation:
+        return None
+
+
+def format_decimal(value: Decimal | None) -> str:
+    if value is None:
+        return ""
+    if value == value.to_integral_value():
+        return str(int(value))
+    return format(value.normalize(), "f")
+
+
+def deleted_cell_label(state: dict, cell_id: str) -> str:
+    for item in state.get("deleted_cells", []):
+        if item.get("id") == cell_id:
+            return item.get("text") or cell_id
+    return cell_id
+
+
+def _total_cycles(cells: dict[str, dict], totals: set[str]) -> set[str]:
+    """Ids of totals that take part in a reference cycle."""
+    colour: dict[str, int] = {}
+    cycle: set[str] = set()
+
+    def visit(node: str, stack: list[str]) -> None:
+        colour[node] = 1
+        stack.append(node)
+        for ref in dict.fromkeys(cells[node].get("refs") or []):
+            if ref not in totals:
+                continue
+            if colour.get(ref) == 1:
+                cycle.update(stack[stack.index(ref):])
+            elif ref not in colour:
+                visit(ref, stack)
+        stack.pop()
+        colour[node] = 2
+
+    for cell_id in totals:
+        if cell_id not in colour:
+            visit(cell_id, [])
+    return cycle
+
+
+def total_results(state: dict) -> dict[str, dict]:
+    """Computed value, unique details and errors for every total cell."""
+    cells = {c["id"]: c for c in state.get("cells", [])}
+    totals = {cell_id for cell_id, cell in cells.items() if is_total(cell)}
+    cycles = _total_cycles(cells, totals)
+    memo: dict[str, dict] = {}
+    visiting: set[str] = set()
+
+    def evaluate(cell_id: str) -> dict:
+        if cell_id in memo:
+            return memo[cell_id]
+        if cell_id in visiting:
+            return {
+                "value": "",
+                "details": [],
+                "refs": [str(r) for r in cells[cell_id].get("refs") or []],
+                "errors": [],
+            }
+        visiting.add(cell_id)
+        cell = cells[cell_id]
+        refs = [str(r) for r in dict.fromkeys(cell.get("refs") or [])]
+        label = as_text(cell.get("text")) or cell_id
+        if cell_id in cycles:
+            result = {
+                "value": "",
+                "details": [],
+                "refs": refs,
+                "errors": [f"合计「{label}」引用成环"],
+            }
+            visiting.discard(cell_id)
+            memo[cell_id] = result
+            return result
+
+        details: list[str] = []
+        errors: list[str] = []
+        if not refs:
+            errors.append(f"合计「{label}」还没有引用任何格")
+        for ref in refs:
+            target = cells.get(ref)
+            if target is None:
+                errors.append(
+                    f"合计「{label}」引用的格「{deleted_cell_label(state, ref)}」已被删除"
+                )
+                continue
+            if is_total(target):
+                child = evaluate(ref)
+                if child["errors"]:
+                    errors.append(
+                        f"合计「{label}」引用的合计"
+                        f"「{as_text(target.get('text')) or ref}」无法计算"
+                    )
+                else:
+                    for detail in child["details"]:
+                        if detail not in details:
+                            details.append(detail)
+                continue
+            number = parse_decimal(target.get("text"))
+            if number is None:
+                errors.append(
+                    f"合计「{label}」的明细格"
+                    f"「{as_text(target.get('text')) or ref}」不是十进制数"
+                )
+            elif ref not in details:
+                details.append(ref)
+
+        if errors:
+            result = {
+                "value": "",
+                "details": details,
+                "refs": refs,
+                "errors": list(dict.fromkeys(errors)),
+            }
+        else:
+            total = sum(
+                (parse_decimal(cells[detail].get("text")) or Decimal(0)
+                 for detail in details),
+                Decimal(0),
+            )
+            result = {
+                "value": format_decimal(total),
+                "details": details,
+                "refs": refs,
+                "errors": [],
+            }
+        memo[cell_id] = result
+        visiting.discard(cell_id)
+        return result
+
+    return {cell_id: evaluate(cell_id) for cell_id in totals}
+
+
+def set_total(state: dict, cell_id: str, refs: Iterable[str] | None = None,
+              total: bool | None = None) -> dict:
+    """Mark a cell as a total and replace its references (or turn it off)."""
+    cell = find_cell(state, cell_id)
+    if not cell:
+        raise ModelError("数据格不存在")
+    clean: list[str] = []
+    for raw in refs or []:
+        ref = str(raw)
+        if ref in clean:
+            continue
+        if not find_cell(state, ref):
+            raise ModelError("引用的数据格不存在")
+        clean.append(ref)
+    if total is None:
+        total = bool(clean)
+    if not total:
+        clean = []
+    cell["total"] = bool(total)
+    cell["refs"] = clean
+    return cell
+
+
+def preview_cell(state: dict, cell: dict, totals: dict | None = None) -> dict:
     """Read text plus the header sequence and health of one cell."""
     if cell.get("manual"):
         records, missing = _manual_records(state, cell)
     else:
         records, missing = default_header_records(state, cell), []
     labels = [r["label"] for r in records]
-    return {
+    total = bool(is_total(cell))
+    info = None
+    if total:
+        info = (totals or {}).get(cell["id"])
+        if info is None:
+            info = total_results(state).get(cell["id"]) \
+                or {"value": "", "details": [], "refs": [], "errors": ["合计无法计算"]}
+    value = info["value"] if total else as_text(cell.get("text"))
+    if total and info["errors"]:
+        spoken_value = "（合计无法计算）"
+    else:
+        spoken_value = value
+    preview = {
         "cell_id": cell["id"],
         "text": as_text(cell.get("text")),
-        "read": _compose(labels, as_text(cell.get("text"))),
+        "value": value,
+        "read": _compose(labels, spoken_value),
         "labels": labels,
         "headers": [
             {
@@ -245,7 +441,15 @@ def preview_cell(state: dict, cell: dict) -> dict:
         "manual": bool(cell.get("manual")),
         "missing": missing,
         "status": "broken" if missing else "ok",
+        "total": total,
+        "refs": info["refs"] if total else [],
+        "details": info["details"] if total else [],
+        "total_value": value,
+        "total_errors": info["errors"] if total else [],
     }
+    if missing or (total and info["errors"]):
+        preview["status"] = "broken"
+    return preview
 
 
 def read_text(state: dict, cell: dict) -> str:
@@ -253,7 +457,8 @@ def read_text(state: dict, cell: dict) -> str:
 
 
 def all_previews(state: dict) -> list[dict]:
-    return [preview_cell(state, c) for c in sorted_cells(state)]
+    totals = total_results(state)
+    return [preview_cell(state, c, totals) for c in sorted_cells(state)]
 
 
 def deleted_header_label(state: dict, header_id: str) -> str:
@@ -408,7 +613,8 @@ def add_cell(state: dict, row: Any, col: Any, rowspan: Any, colspan: Any,
         "colspan": max(1, as_int(colspan, 1) or 1),
     }
     _check_cell_rect(state, rect)
-    cell = {"id": _new_id("cell"), **rect, "text": as_text(text), "manual": []}
+    cell = {"id": _new_id("cell"), **rect, "text": as_text(text), "manual": [],
+            "total": False, "refs": []}
     state.setdefault("cells", []).append(cell)
     return cell
 
@@ -434,8 +640,21 @@ def update_cell(state: dict, cell_id: str, row: Any, col: Any, rowspan: Any,
     return cell
 
 
-def delete_cell(state: dict, cell_id: str) -> None:
+def delete_cell(state: dict, cell_id: str) -> list[str]:
+    """Delete a cell and remember it so totals can name a missing reference.
+
+    Totals that referenced the deleted cell are left untouched (their refs
+    still point at the id) so they turn uncomputable and are marked, instead
+    of silently dropping a detail.  Returns the ids of those totals.
+    """
+    cell = find_cell(state, cell_id)
     state["cells"] = [c for c in state.get("cells", []) if c["id"] != cell_id]
+    if cell is not None:
+        state.setdefault("deleted_cells", []).append({
+            "id": cell_id,
+            "text": as_text(cell.get("text")),
+        })
+    return [c["id"] for c in state.get("cells", []) if cell_id in (c.get("refs") or [])]
 
 
 def set_manual(state: dict, cell_id: str, header_ids: Iterable[str]) -> list[str]:

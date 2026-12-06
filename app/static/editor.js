@@ -37,6 +37,10 @@ function formObject(form) {
   for (const field of form.elements) {
     if (!field.name) continue;
     if (field.type === 'checkbox') {
+      if (field.name === 'total') {
+        out.total = field.checked;
+        continue;
+      }
       if (!field.checked) continue;
       (out[field.name] = out[field.name] || []).push(field.value);
     } else {
@@ -128,6 +132,22 @@ for (const form of document.querySelectorAll('.cell-edit')) {
       text: values.text,
     });
     if (data) reload(data);
+  });
+}
+
+for (const form of document.querySelectorAll('.total-form')) {
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const values = formObject(form);
+    const data = await post('set-total', {
+      cell_id: form.dataset.cell,
+      total: Boolean(values.total),
+      refs: values.refs || [],
+    });
+    if (data) {
+      toast(values.total ? '合计设置已保存' : '已取消合计');
+      reload(data);
+    }
   });
 }
 

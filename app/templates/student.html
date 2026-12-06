@@ -38,11 +38,13 @@
             {% elif item.kind == 'data' %}
               <td rowspan="{{ item.rowspan }}" colspan="{{ item.colspan }}"
                   tabindex="0"
+                  class="{{ 'total' if item.total }}"
                   data-cell="{{ item.id }}"
                   data-read="{{ item.read }}"
                   aria-label="{{ item.read }}">
                 <span class="sr-label" aria-hidden="true">{{ item.read }}</span>
                 <span class="value" aria-hidden="true">{{ item.label }}</span>
+                {% if item.total %}<span class="total-note" aria-hidden="true">{{ item.name }}</span>{% endif %}
               </td>
             {% else %}
               <td class="gap" aria-hidden="true"></td>

@@ -84,6 +84,8 @@ table.sheet td, table.sheet th {
 
 .gap { background: #fafbfc; border: 1px solid var(--line); }
 .data { background: #fff; min-width: 120px; }
+.data.total { background: #eef4ff; }
+.data.total .total-value { color: #123f7d; }
 .data.broken { background: var(--danger-bg); border: 2px solid var(--danger); }
 .data.manual { background: #fffdf2; }
 .value { display: block; font-weight: 600; }
@@ -91,6 +93,12 @@ table.sheet td, table.sheet th {
 .badge { display: inline-block; font-size: 11px; padding: 0 5px; border-radius: 8px; margin-top: 4px; }
 .badge-broken { background: var(--danger); color: #fff; }
 .badge-manual { background: #d97706; color: #fff; }
+.badge-total { background: #1d6fb8; color: #fff; }
+
+.total-box { font-size: 12px; margin: 4px 0; }
+.total-form { margin: 6px 0; border-top: 1px dashed var(--line); padding-top: 6px; }
+.total-form .ref-list { max-height: 180px; overflow: auto; margin: 4px 0; display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.cell-card.total { border-color: #b9cdec; background: #f8fbff; }
 
 form.inline, form.header-edit, form.cell-edit, form.add-header, form.add-band, form.add-cell {
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
@@ -135,6 +143,8 @@ button.primary:disabled { background: #9db6cc; border-color: #9db6cc; cursor: no
 
 /* student reader */
 .student .reader td { cursor: default; background: #fff; }
+.student .reader td.total { background: #eef4ff; }
+.student .reader .total-note { display: block; font-size: 11px; color: var(--muted); }
 .student .reader td:focus { outline: 3px solid var(--focus); outline-offset: -3px; background: #fffbe8; }
 .student .reader .sr-label {
   position: absolute; width: 1px; height: 1px; overflow: hidden;

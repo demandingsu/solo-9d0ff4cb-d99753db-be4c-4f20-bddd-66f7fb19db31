@@ -12,15 +12,24 @@
 {%- endmacro %}
 
 {% macro data_cell(item) -%}
-<td class="data {{ 'broken' if item.status == 'broken' }} {{ 'manual' if item.manual }}"
+<td class="data {{ 'broken' if item.status == 'broken' }} {{ 'manual' if item.manual }} {{ 'total' if item.total }}"
     rowspan="{{ item.rowspan }}" colspan="{{ item.colspan }}"
     data-cell="{{ item.id }}" data-status="{{ item.status }}">
-  <span class="value">{{ item.label }}</span>
+  {% if item.total %}
+    <span class="value total-value" title="{{ item.name }}合计">{{ item.label }}</span>
+    <span class="read-mini">Σ {{ item.name }}</span>
+  {% else %}
+    <span class="value">{{ item.label }}</span>
+  {% endif %}
   <span class="read-mini">🔊 {{ item.read }}</span>
-  {% if item.status == 'broken' %}
+  {% if item.status == 'broken' and item.total %}
+    <span class="badge badge-broken">合计无法计算</span>
+  {% elif item.status == 'broken' %}
     <span class="badge badge-broken">表头已删除，待修</span>
   {% elif item.manual %}
     <span class="badge badge-manual">手选表头</span>
+  {% elif item.total %}
+    <span class="badge badge-total">合计</span>
   {% endif %}
 </td>
 {%- endmacro %}
@@ -43,7 +52,8 @@
 
 {% if data.broken %}
 <div class="banner banner-warn" role="status">
-  <strong>发布已暂停：</strong>{{ data.broken|length }} 个数据格的手选表头被删除。修好之前不能发布，其余格可照常校对。
+  <strong>发布已暂停：</strong>{{ data.broken|length }} 个数据格待修
+  {% if data.total_errors %}（{{ data.total_errors|length }} 处合计无法计算）{% endif %}。修好之前不能发布，其余格可照常校对。
 </div>
 {% endif %}
 
@@ -56,7 +66,7 @@
     </form>
     <div class="summary">
       {{ data.summary.rows }} 行 × {{ data.summary.cols }} 列 ·
-      {{ data.summary.cells }} 个数据格 ·
+      {{ data.summary.cells }} 个数据格（{{ data.summary.totals }} 个合计） ·
       <span class="{{ 'danger' if data.summary.broken }}">{{ data.summary.broken }} 个待修</span>
       {% if data.published_at %}· 上次发布 {{ data.published_at }}{% endif %}
     </div>
@@ -139,13 +149,24 @@
       <div class="cell-list">
         {% for cell in data.state.cells %}
           {% set preview = data.preview[cell.id] %}
-          <article class="cell-card {{ 'broken' if preview.status == 'broken' }}" id="card-{{ cell.id }}">
+          <article class="cell-card {{ 'broken' if preview.status == 'broken' }} {{ 'total' if preview.total }}" id="card-{{ cell.id }}">
             <header>
-              <strong>{{ cell.text or '（空格）' }}</strong>
+              <strong>{{ cell.text or ('合计' if preview.total else '（空格）') }}</strong>
               <span class="muted">行 {{ cell.row }} 列 {{ cell.col }} · {{ cell.rowspan }}×{{ cell.colspan }}</span>
             </header>
             <div class="read-line">🔊 {{ preview.read }}</div>
-            {% if preview.status == 'broken' %}
+            {% if preview.total %}
+              <div class="total-box">
+                {% if preview.total_errors %}
+                  <div class="danger">
+                    {% for error in preview.total_errors %}<div>{{ error }}</div>{% endfor %}
+                  </div>
+                {% else %}
+                  <div class="ok">合计 = {{ preview.total_value }}（{{ preview.details|length }} 个明细）</div>
+                {% endif %}
+              </div>
+            {% endif %}
+            {% if preview.status == 'broken' and preview.missing %}
               <div class="danger">手选的表头已删除：{{ preview.missing|map('deleted_label')|join('、') }}
                 <form class="manual-form" data-cell="{{ cell.id }}" style="margin-top:6px">
                   <button type="submit">恢复默认读法</button>
@@ -157,9 +178,29 @@
               <label>列 <input name="col" type="number" min="0" value="{{ cell.col }}" size="3"></label>
               <label>行跨 <input name="rowspan" type="number" min="1" value="{{ cell.rowspan }}" size="3"></label>
               <label>列跨 <input name="colspan" type="number" min="1" value="{{ cell.colspan }}" size="3"></label>
-              <label>格值 <input name="text" value="{{ cell.text }}"></label>
+              <label>{{ '名称' if preview.total else '格值' }} <input name="text" value="{{ cell.text }}"></label>
               <button type="submit">保存</button>
               <button type="button" class="danger" data-delete-cell="{{ cell.id }}">删除</button>
+            </form>
+            <form class="total-form" data-cell="{{ cell.id }}">
+              <label class="chk">
+                <input type="checkbox" name="total" {{ 'checked' if preview.total }}>
+                这个格是合计（加勾选的明细格 / 合计格）
+              </label>
+              <div class="ref-list">
+                {% for other in data.state.cells %}
+                  {% if other.id != cell.id %}
+                    <label class="chk">
+                      <input type="checkbox" name="refs" value="{{ other.id }}"
+                        {{ 'checked' if other.id in (cell.refs or []) }}>
+                      {% if data.preview[other.id].total %}Σ {% endif %}{{ other.text or '（空格）' }}
+                      <span class="muted">({{ other.row }},{{ other.col }})</span>
+                    </label>
+                  {% endif %}
+                {% endfor %}
+              </div>
+              <button type="submit">保存合计设置</button>
+              <span class="muted">沿不同引用找到同一明细只加一次。</span>
             </form>
             <details class="manual">
               <summary>手选表头（当前{{ '手选' if cell.manual else '默认' }}）</summary>
@@ -212,6 +253,7 @@
     <span id="publish-note" class="muted">
       {% if data.published_at %}学生当前看到的是 {{ data.published_at }} 发布的那一版（{{ data.published_cells }} 格）。{% else %}还没有发布过。{% endif %}
     </span>
+    <p class="hint">发布取自当前已保存的草稿：明细、合计值和报读文案同源；发布之后另存的编辑仍留在草稿，不影响学生看到的这一版。</p>
   </section>
 
   <section class="panel">

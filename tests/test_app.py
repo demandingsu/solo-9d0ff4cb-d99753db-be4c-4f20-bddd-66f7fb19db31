@@ -115,6 +115,134 @@ class ModelReadingTests(unittest.TestCase):
         raise AssertionError(label)
 
 
+class TotalTests(unittest.TestCase):
+    """Totals: shared details, recompute, broken states, publish gating."""
+
+    def setUp(self):
+        self.state = model.sample_state()
+        # Two extra total slots below the sample table.
+        self.extra = model.add_cell(self.state, 4, 0, 1, 1, "合计甲")
+        self.extra2 = model.add_cell(self.state, 5, 0, 1, 1, "合计乙")
+        self.extra3 = model.add_cell(self.state, 5, 1, 1, 1, "合计丙")
+
+    def cell(self, row, col):
+        for cell in self.state["cells"]:
+            if cell["row"] == row and cell["col"] == col:
+                return cell
+        raise AssertionError((row, col))
+
+    def test_total_sums_details_and_reads_computed_value(self):
+        total = self.extra
+        model.set_total(self.state, total["id"],
+                        [self.cell(1, 0)["id"], self.cell(1, 1)["id"]])
+        preview = model.preview_cell(self.state, total)
+        self.assertEqual(preview["status"], "ok")
+        self.assertEqual(preview["total_value"], "180")
+        self.assertTrue(preview["read"].endswith("，180"))
+        self.assertEqual(len(preview["details"]), 2)
+
+    def test_shared_detail_reached_twice_is_counted_once(self):
+        # 合计甲 adds 92 + 88; 合计乙 adds 合计甲 and 88 again -> 88 counted once
+        model.set_total(self.state, self.extra["id"],
+                        [self.cell(1, 0)["id"], self.cell(1, 1)["id"]])
+        model.set_total(self.state, self.extra2["id"],
+                        [self.extra["id"], self.cell(1, 1)["id"]])
+        results = model.total_results(self.state)
+        self.assertEqual(results[self.extra["id"]]["value"], "180")
+        self.assertEqual(results[self.extra2["id"]]["value"], "180")
+        self.assertEqual(len(results[self.extra2["id"]]["details"]), 2)
+
+        # a diamond: 合计乙 and 合计丙 share 92, 合计甲 adds both -> 92 once
+        model.set_total(self.state, self.extra2["id"], [self.cell(1, 0)["id"]])
+        model.set_total(self.state, self.extra3["id"], [self.cell(1, 0)["id"]])
+        model.set_total(self.state, self.extra["id"],
+                        [self.extra2["id"], self.extra3["id"]])
+        results = model.total_results(self.state)
+        self.assertEqual(results[self.extra["id"]]["value"], "92")
+        self.assertEqual(len(results[self.extra["id"]]["details"]), 1)
+
+    def test_editing_a_detail_recomputes_preview(self):
+        total = self.extra
+        model.set_total(self.state, total["id"], [self.cell(1, 0)["id"]])
+        self.assertEqual(model.preview_cell(self.state, total)["total_value"], "92")
+        model.update_cell(self.state, self.cell(1, 0)["id"], 1, 0, 1, 1, "92.5")
+        self.assertEqual(model.preview_cell(self.state, total)["total_value"], "92.5")
+        # decimals stay exact (no float drift)
+        model.update_cell(self.state, self.cell(1, 0)["id"], 1, 0, 1, 1, "0.1")
+        model.update_cell(self.state, self.cell(1, 1)["id"], 1, 1, 1, 1, "0.2")
+        model.set_total(self.state, total["id"],
+                        [self.cell(1, 0)["id"], self.cell(1, 1)["id"]])
+        self.assertEqual(model.preview_cell(self.state, total)["total_value"], "0.3")
+
+    def test_deleted_reference_marks_affected_total_only(self):
+        total = self.extra
+        other_total = self.extra2
+        model.set_total(self.state, total["id"],
+                        [self.cell(1, 0)["id"], self.cell(1, 1)["id"]])
+        model.set_total(self.state, other_total["id"], [self.cell(1, 1)["id"]])
+        affected = model.delete_cell(self.state, self.cell(1, 0)["id"])
+        self.assertEqual(affected, [total["id"]])
+        self.assertEqual(model.preview_cell(self.state, total)["status"], "broken")
+        self.assertEqual(model.preview_cell(self.state, other_total)["status"], "ok")
+        errors = checks.run_checks(self.state)
+        self.assertTrue(any("已被删除" in e and "合计" in e for e in errors))
+        with self.assertRaises(checks.PublishError):
+            checks.publish(self.state, "2026-01-01T00:00:00+00:00")
+        # clearing the reference fixes the total
+        model.set_total(self.state, total["id"], [self.cell(1, 1)["id"]])
+        checks.publish(self.state, "2026-01-01T00:00:00+00:00")
+
+    def test_non_decimal_detail_blocks_publish(self):
+        total = self.extra
+        model.set_total(self.state, total["id"], [self.cell(1, 0)["id"]])
+        model.update_cell(self.state, self.cell(1, 0)["id"], 1, 0, 1, 1, "九十二")
+        preview = model.preview_cell(self.state, total)
+        self.assertEqual(preview["status"], "broken")
+        self.assertIn("（合计无法计算）", preview["read"])
+        self.assertTrue(any("不是十进制数" in e for e in checks.run_checks(self.state)))
+        with self.assertRaises(checks.PublishError):
+            checks.publish(self.state, "2026-01-01T00:00:00+00:00")
+
+    def test_reference_cycle_marks_only_cycle_members(self):
+        model.set_total(self.state, self.extra["id"], [self.extra2["id"]])
+        model.set_total(self.state, self.extra2["id"], [self.extra["id"]])
+        model.set_total(self.state, self.extra3["id"], [self.cell(1, 0)["id"]])
+        previews = {p["cell_id"]: p for p in model.all_previews(self.state)}
+        self.assertEqual(previews[self.extra["id"]]["status"], "broken")
+        self.assertEqual(previews[self.extra2["id"]]["status"], "broken")
+        self.assertIn("引用成环", previews[self.extra["id"]]["total_errors"][0])
+        # the total that is not in the cycle still computes
+        self.assertEqual(previews[self.extra3["id"]]["status"], "ok")
+        self.assertEqual(previews[self.extra3["id"]]["total_value"], "92")
+        errors = checks.run_checks(self.state)
+        self.assertTrue(any("引用成环" in e for e in errors))
+
+    def test_self_reference_is_a_cycle(self):
+        model.set_total(self.state, self.extra["id"], [self.extra["id"]])
+        preview = model.preview_cell(self.state, self.extra)
+        self.assertEqual(preview["status"], "broken")
+        self.assertIn("引用成环", preview["total_errors"][0])
+
+    def test_total_without_refs_is_marked(self):
+        model.set_total(self.state, self.extra["id"], [], total=True)
+        self.assertEqual(model.preview_cell(self.state, self.extra)["status"], "broken")
+        self.assertTrue(any("还没有引用" in e for e in checks.run_checks(self.state)))
+
+
+class SnapshotTests(unittest.TestCase):
+    def test_snapshot_value_and_read_come_from_same_draft(self):
+        state = model.sample_state()
+        detail = next(c for c in state["cells"] if c["text"] == "92")
+        total = model.add_cell(state, 4, 0, 1, 1, "新合计")
+        model.set_total(state, total["id"], [detail["id"]])
+        preview = model.preview_cell(state, total)
+        snapshot = checks.build_snapshot(state, "2026-01-01T00:00:00+00:00")
+        snap_total = next(c for c in snapshot["cells"] if c["id"] == total["id"])
+        self.assertEqual(snap_total["value"], preview["total_value"])
+        self.assertEqual(snap_total["read"], preview["read"])
+        self.assertEqual(snap_total["details"], preview["details"])
+
+
 class LayoutTests(unittest.TestCase):
     def test_header_and_data_grid(self):
         state = model.sample_state()
@@ -238,6 +366,55 @@ class AppTests(unittest.TestCase):
         self.api("set-manual", cell_id=cell["id"], headers=[header["id"]])
         data = self.api("update-header", axis="rows", header_id=header["id"], label="语文科")
         self.assertEqual(data["preview"][cell["id"]]["read"], "语文科，92")
+
+    def test_set_total_and_student_parity(self):
+        data = self.client.get("/api/state").get_json()
+        cells = {c["text"]: c["id"] for c in data["state"]["cells"]}
+        total = cells["两年级语文平时合计"]
+        data = self.api("set-total", cell_id=total, total=True,
+                        refs=[cells["92"], cells["88"]])
+        self.assertEqual(data["preview"][total]["total_value"], "180")
+        self.assertEqual(data["preview"][total]["read"],
+                         "一年级，二年级，一班，二班，三班，四班，语文，平时，180")
+        self.assertEqual(self.client.post("/api/publish").status_code, 200)
+        student = self.client.get("/api/student").get_json()
+        published = next(c for c in student["layout"]["data_cells"] if c["id"] == total)
+        self.assertEqual(published["read"], data["preview"][total]["read"])
+        self.assertEqual(published["label"], "180")
+
+    def test_broken_total_blocks_publish_and_keeps_old_snapshot(self):
+        self.assertEqual(self.client.post("/api/publish").status_code, 200)
+        before = self.client.get("/api/student").get_json()["published_at"]
+        data = self.client.get("/api/state").get_json()
+        cells = {c["text"]: c["id"] for c in data["state"]["cells"]}
+        self.api("set-total", cell_id=cells["两年级语文平时合计"],
+                 total=True, refs=[cells["92"]])
+        self.api("update-cell", cell_id=cells["92"], row=1, col=0,
+                 rowspan=1, colspan=1, text="九十二")
+        state = self.client.get("/api/state").get_json()
+        self.assertFalse(state["can_publish"])
+        self.assertTrue(state["total_errors"])
+        response = self.client.post("/api/publish")
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.get_json()["previous"], before)
+        self.assertEqual(
+            self.client.get("/api/student").get_json()["published_at"], before
+        )
+
+    def test_edit_saved_during_publish_round_stays_draft(self):
+        """A publish snapshots the saved draft; a later edit must not leak."""
+        self.api("title", title="旧标题")
+        self.assertEqual(self.client.post("/api/publish").status_code, 200)
+        self.assertIn("旧标题", self.client.get("/student").get_data(as_text=True))
+        self.api("title", title="新标题")
+        # draft now differs from the snapshot: students still read the old title
+        html = self.client.get("/student").get_data(as_text=True)
+        self.assertIn("旧标题", html)
+        self.assertNotIn("新标题", html)
+        state = self.client.get("/api/state").get_json()
+        self.assertEqual(state["state"]["title"], "新标题")
+        self.assertEqual(self.client.post("/api/publish").status_code, 200)
+        self.assertIn("新标题", self.client.get("/student").get_data(as_text=True))
 
 
 if __name__ == "__main__":

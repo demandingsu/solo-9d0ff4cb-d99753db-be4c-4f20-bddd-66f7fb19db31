@@ -12,10 +12,12 @@ from .model import (
     bands,
     cell_rect,
     deleted_header_label,
+    is_total,
     leaf_count,
     preview_cell,
     rects_overlap,
     sorted_cells,
+    total_results,
 )
 
 
@@ -27,16 +29,29 @@ class PublishError(ValueError):
 
 def broken_cells(state: dict) -> list[dict]:
     out = []
+    totals = total_results(state)
     for cell in sorted_cells(state):
-        preview = preview_cell(state, cell)
+        preview = preview_cell(state, cell, totals)
         if preview["status"] != "ok":
             out.append({
                 "id": cell["id"],
                 "text": as_text(cell.get("text")),
                 "missing": preview["missing"],
                 "labels": [deleted_header_label(state, m) for m in preview["missing"]],
+                "total": preview["total"],
+                "total_errors": preview["total_errors"],
             })
     return out
+
+
+def total_errors(state: dict) -> list[str]:
+    """Every reason a total cell (or a total depending on one) is stuck."""
+    totals = total_results(state)
+    errors: list[str] = []
+    for cell in sorted_cells(state):
+        if is_total(cell):
+            errors.extend(totals.get(cell["id"], {}).get("errors", []))
+    return list(dict.fromkeys(errors))
 
 
 def run_checks(state: dict) -> list[str]:
@@ -51,7 +66,6 @@ def run_checks(state: dict) -> list[str]:
         errors.append("还没有可发布的数据格")
     if rows <= 0 or cols <= 0:
         errors.append("表格没有有效的行列范围")
-
     for axis in ("rows", "cols"):
         for band in bands(state, axis):
             name = band.get("name") or AXIS_NAME[axis]
@@ -90,6 +104,7 @@ def run_checks(state: dict) -> list[str]:
                     errors.append("表头 id 重复")
                 all_ids.add(header["id"])
 
+    totals = total_results(state)
     for cell, rect in zip(sorted_cells(state), rects):
         cid = cell["id"]
         text = as_text(cell.get("text")) or cid
@@ -97,11 +112,13 @@ def run_checks(state: dict) -> list[str]:
             errors.append(f"数据格「{text}」起始位置为负")
         if rect["row"] + rect["rowspan"] > rows or rect["col"] + rect["colspan"] > cols:
             errors.append(f"数据格「{text}」超出表格范围")
-        preview = preview_cell(state, cell)
+        preview = preview_cell(state, cell, totals)
         if preview["missing"]:
             labels = "、".join(deleted_header_label(state, m) for m in preview["missing"])
             errors.append(f"数据格「{text}」手选的表头已删除：{labels}；请重新选择或恢复默认")
-        if not as_text(cell.get("text")):
+        if is_total(cell):
+            errors.extend(preview["total_errors"])
+        elif not as_text(cell.get("text")):
             errors.append(f"数据格 {cid} 的格值为空")
 
     for index, first in enumerate(sorted_cells(state)):
@@ -115,15 +132,20 @@ def run_checks(state: dict) -> list[str]:
 
 
 def build_snapshot(state: dict, timestamp: str) -> dict:
+    totals = total_results(state)
     cells = []
     for cell in sorted_cells(state):
-        preview = preview_cell(state, cell)
+        preview = preview_cell(state, cell, totals)
         cells.append({
             "id": cell["id"],
             **cell_rect(cell),
             "text": as_text(cell.get("text")),
             "read": preview["read"],
             "manual": list(cell.get("manual") or []),
+            "total": preview["total"],
+            "refs": list(preview["refs"]),
+            "value": preview["value"],
+            "details": list(preview["details"]),
         })
     return {
         "version": STATE_VERSION,
